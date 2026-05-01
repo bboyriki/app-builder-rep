@@ -33,6 +33,14 @@ export function getNeonAvailableSystemPrompt(
     );
   }
 
+  if (frameworkType === "vite-nitro") {
+    return (
+      sharedPrompt +
+      getViteNitroNeonPrompt() +
+      (emailVerification ? getEmailVerificationNote(isLocalAgentMode) : "")
+    );
+  }
+
   return sharedPrompt + getGenericNeonPrompt();
 }
 
@@ -217,6 +225,93 @@ NEON_AUTH_COOKIE_SECRET=your-cookie-secret-here
 </code-template>
 
 </nextjs-instructions>
+`;
+}
+
+function getViteNitroNeonPrompt(): string {
+  return `
+<vite-nitro-instructions>
+
+## Vite + Nitro + Neon Integration
+
+This project is a Vite app with a Nitro server layer. Nitro mechanics (plugin
+order, route file conventions, \`defineHandler\` usage, the "no server imports
+in client code" rule) are documented in \`AI_RULES.md\` — follow them. The
+guidance below is the Neon-specific layer on top.
+
+<critical-rules>
+Vite-Nitro-specific rules that supplement the global critical rules:
+
+- **no-dburl-in-src**: NEVER reference \`process.env.DATABASE_URL\` or
+  \`NEON_AUTH_BASE_URL\` from any file under \`src/\`. The Vite client bundle is
+  public — leaking these gives anyone full database access or lets them
+  bypass the proxy and call Neon Auth directly.
+- **no-neon-import-in-src**: NEVER import \`@neondatabase/serverless\` or
+  \`@neondatabase/auth\` from \`src/\`. Those packages belong in \`server/\`.
+- **no-vite-prefix-on-secrets**: NEVER expose Neon vars as \`VITE_*\` — that
+  inlines them into the client bundle.
+</critical-rules>
+
+### Decision Tree
+
+Follow this strictly, in order:
+
+<decision-tree>
+1. Inspect the project for an existing \`server/utils/db.ts\` (or equivalent),
+   auth modules under \`server/\`, and an existing auth middleware in
+   \`server/middleware/\`.
+2. Reuse those modules and conventions if they exist. Do NOT create duplicate
+   database clients, auth clients, or middleware files.
+3. **If** user only needs server-side database access → use the DB-only path.
+4. **If** user needs auth APIs or sessions → follow the Auth guide
+   (Vite + Nitro section). It has full code for the catch-all proxy at
+   \`server/routes/api/auth/[...all].ts\`, \`server/utils/session.ts\`,
+   \`server/middleware/auth.ts\`, and \`src/lib/auth-client.ts\`.
+5. **If** user wants prebuilt auth or account pages → follow the Auth guide
+   (Vite + Nitro section). Wrap the app with \`NeonAuthUIProvider\`, register
+   a \`/auth/:path\` React Router route that renders \`<AuthView>\`, and rely
+   on the catch-all Nitro proxy for \`/api/auth/*\`.
+6. **If** user wants password reset or forgot-password → follow the Password
+   Reset guide (Vite + Nitro section). The same \`[...all]\` proxy handles
+   reset traffic; UI lives in \`src/pages/auth/\`.
+</decision-tree>
+
+### DATABASE_URL Allowed Locations
+
+\`DATABASE_URL\` MUST stay exclusively in \`server/**\` and \`.env.local\` — never
+in \`src/\`. Nitro reads \`.env.local\` automatically and exposes it via
+\`process.env\` inside any \`server/\` file.
+
+### Path: DB-Only (No Auth)
+
+Use when the request is about database access without auth UI.
+
+- Reuse the server-side Neon client at \`server/utils/db.ts\` when no
+  equivalent already exists. Always import \`sql\` explicitly from there —
+  do not rely on Nitro auto-imports for the DB client.
+- \`defineHandler\` is imported from \`"nitro"\` (see \`AI_RULES.md\` for route
+  file conventions).
+
+<code-template label="db-only-route-handler" file="server/routes/api/todos.get.ts" language="typescript">
+import { defineHandler } from 'nitro';
+import { sql } from '../../utils/db';
+
+export default defineHandler(async () => {
+  return sql\`SELECT * FROM todos ORDER BY created_at DESC\`;
+});
+</code-template>
+
+### Environment Variables (\`.env.local\`)
+
+<code-template label="env-vars" file=".env.local" language="bash">
+# Neon Database (injected by Dyad)
+DATABASE_URL=postgresql://user:pass@ep-xxx.us-east-2.aws.neon.tech/dbname?sslmode=require
+
+# Neon Auth (managed by Neon, value from Neon Console > Auth settings) — server-only
+NEON_AUTH_BASE_URL=https://ep-xxx.neonauth.us-east-1.aws.neon.tech/neondb/auth
+</code-template>
+
+</vite-nitro-instructions>
 `;
 }
 

@@ -31,6 +31,9 @@ import {
   assertNoSupabaseProject,
   assertNoNeonProject,
 } from "../utils/neon_utils";
+import { detectFrameworkType } from "../utils/framework_utils";
+import { ensureNitroOnViteApp } from "../utils/nitro_setup";
+import { getDyadAppPath } from "@/paths/paths";
 
 const testOnlyHandle = createTestOnlyLoggedHandler(logger);
 
@@ -78,6 +81,27 @@ export function registerNeonHandlers() {
       );
     }
     const appPath = appRecord[0].path;
+    const resolvedAppPath = getDyadAppPath(appPath);
+
+    // Vite apps need a Nitro server layer to safely host server-only Neon code
+    // (DATABASE_URL, neon client, auth secrets). Add it before any Neon API
+    // calls so a Nitro failure won't orphan a Neon project. Wrap in DyadError
+    // so install failures surface as a clear "Nitro setup" error rather than
+    // a generic Neon failure.
+    const nitroWarnings: string[] = [];
+    if (detectFrameworkType(resolvedAppPath) === "vite") {
+      try {
+        const nitroResult = await ensureNitroOnViteApp(resolvedAppPath);
+        nitroWarnings.push(...nitroResult.warningMessages);
+      } catch (nitroError: any) {
+        const message =
+          nitroError instanceof Error ? nitroError.message : String(nitroError);
+        throw new DyadError(
+          `Failed to set up Nitro server layer: ${message}`,
+          DyadErrorKind.External,
+        );
+      }
+    }
 
     try {
       // Get the organization ID
@@ -217,6 +241,7 @@ export function registerNeonHandlers() {
 
         // Auto-inject env vars into the app's .env.local
         const warning = combineWarnings(
+          ...nitroWarnings,
           ...authWarnings,
           await autoInjectNeonEnvVars({
             appPath,
@@ -455,15 +480,40 @@ export function registerNeonHandlers() {
       );
     }
     const appPath = appRecord[0].path;
+    const resolvedAppPath = getDyadAppPath(appPath);
+
     const envFileSnapshot = await readEnvFileIfExists({ appPath });
 
     try {
+      // Validate the Neon project exists and is accessible BEFORE installing
+      // Nitro, so an auth/project-id failure doesn't leave the app with a
+      // half-installed Nitro server layer.
       const neonClient = await getNeonClient();
-
-      // Get branches to find the development branch
       const branchesResponse = await neonClient.listProjectBranches({
         projectId,
       });
+
+      // Vite apps need a Nitro server layer to safely host server-only Neon
+      // code. Run this after Neon validation but before linking so a Nitro
+      // failure leaves the app unlinked. Wrap in DyadError so install
+      // failures surface as a clear "Nitro setup" error rather than a generic
+      // Neon failure.
+      const nitroWarnings: string[] = [];
+      if (detectFrameworkType(resolvedAppPath) === "vite") {
+        try {
+          const nitroResult = await ensureNitroOnViteApp(resolvedAppPath);
+          nitroWarnings.push(...nitroResult.warningMessages);
+        } catch (nitroError: any) {
+          const message =
+            nitroError instanceof Error
+              ? nitroError.message
+              : String(nitroError);
+          throw new DyadError(
+            `Failed to set up Nitro server layer: ${message}`,
+            DyadErrorKind.External,
+          );
+        }
+      }
 
       if (!branchesResponse.data.branches) {
         throw new DyadError(
@@ -548,7 +598,10 @@ export function registerNeonHandlers() {
       logger.info(
         `Successfully linked Neon project ${projectId} to app ${appId}`,
       );
-      return { success: true, warning };
+      return {
+        success: true,
+        warning: combineWarnings(...nitroWarnings, warning),
+      };
     } catch (error: any) {
       if (error instanceof DyadError) throw error;
       const errorMessage = getNeonErrorMessage(error);
