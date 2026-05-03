@@ -38,7 +38,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
 import { applyCancellationNoticeToLastAssistantMessage } from "@/shared/chatCancellation";
 import { handleEffectiveChatModeChunk } from "@/lib/chatModeStream";
-import { resolveAppIdForChat } from "@/lib/chatUtils";
+import { resolveAppIdForChatCacheOnly } from "@/lib/chatUtils";
 
 export function getRandomNumberId() {
   return Math.floor(Math.random() * 1_000_000_000_000_000);
@@ -183,7 +183,7 @@ export function useStreamChat({
       // app while a queued message streams for the original chat.
       const resolvedAppIdFromChat =
         appId === undefined
-          ? await resolveAppIdForChat(chatId, queryClient)
+          ? resolveAppIdForChatCacheOnly(chatId, queryClient)
           : null;
       const targetAppId =
         appId ?? resolvedAppIdFromChat ?? selectedAppId ?? null;

@@ -11,8 +11,8 @@ import { showWarning } from "../lib/toast";
 
 import {
   resolveAppIdForChat,
-  resolveAppNameForChat,
-  resolveChatTitle,
+  resolveAppNameForAppId,
+  resolveChatSummary,
 } from "../lib/chatUtils";
 
 import { useSettings } from "../hooks/useSettings";
@@ -39,11 +39,12 @@ function NotificationHandler() {
   const selectChatRef = useRef(selectChat);
   const selectedChatIdRef = useRef(selectedChatId);
   const notificationsEnabled = settings?.enableChatEventNotifications === true;
+  const completionPermissionPromptedRef = useRef(false);
 
   const truncate = useCallback((text: string, limit: number) => {
     if (text.length <= limit) return text;
     const spaceIdx = text.lastIndexOf(" ", limit);
-    return text.slice(0, spaceIdx > 0 ? spaceIdx : limit) + "…";
+    return text.slice(0, spaceIdx > 0 ? spaceIdx : limit) + "...";
   }, []);
 
   // Track notifications and timers for deduplication/auto-close
@@ -59,6 +60,12 @@ function NotificationHandler() {
   useEffect(() => {
     selectedChatIdRef.current = selectedChatId;
   }, [selectedChatId]);
+
+  const requestNotificationPermission = useCallback(async () => {
+    if (typeof Notification === "undefined") return "denied" as const;
+    if (Notification.permission !== "default") return Notification.permission;
+    return Notification.requestPermission();
+  }, []);
 
   // Shared helper for showing/closing native notifications
   const showNativeNotification = useCallback(
@@ -129,48 +136,50 @@ function NotificationHandler() {
       sourceLabel?: string; // e.g. Server Name or "Agent"
       tagPrefix: string;
     }) => {
-      const currentPermission =
+      const id = params.chatId ?? 0;
+      // Global tools (id=0) trigger OS alerts based on focus, not chat-id mismatch.
+      const isDifferentChat = id > 0 && selectedChatIdRef.current !== id;
+      const shouldNotify = !document.hasFocus() || isDifferentChat;
+
+      if (!shouldNotify) return;
+
+      let currentPermission =
         typeof Notification !== "undefined"
           ? Notification.permission
           : "denied";
 
-      const id = params.chatId ?? 0;
-      // Global tools (id=0) trigger OS alerts based on focus, not chat-id mismatch.
-      const isDifferentChat = id > 0 && selectedChatIdRef.current !== id;
+      if (currentPermission === "default") {
+        currentPermission = await requestNotificationPermission();
+      }
 
       // Fallback Warning (Urgent)
-      if (
-        currentPermission !== "granted" &&
-        (!document.hasFocus() || isDifferentChat)
-      ) {
+      if (currentPermission !== "granted") {
         const target = params.sourceLabel
           ? ` from "${params.sourceLabel}"`
           : "";
         showWarning(
           `"${params.toolName}"${target} needs your approval. OS notifications are not granted.`,
         );
+        return;
       }
 
       // OS Notification (Urgent - Bypasses Informational Toggle)
-      if (
-        currentPermission === "granted" &&
-        (!document.hasFocus() || isDifferentChat)
-      ) {
-        const title =
-          id > 0
-            ? await resolveAppNameForChat(id, queryClient)
-            : (params.sourceLabel ?? "Dyad");
+      const chatSummary =
+        id > 0 ? await resolveChatSummary(id, queryClient) : null;
+      const appName = chatSummary?.appId
+        ? await resolveAppNameForAppId(chatSummary.appId, queryClient)
+        : "Dyad";
+      const title = id > 0 ? appName : (params.sourceLabel ?? "Dyad");
 
-        showNativeNotification({
-          chatId: id,
-          title,
-          body: `"${params.toolName}" needs your approval.`,
-          tag: `${params.tagPrefix}-${id || params.toolName}`,
-          requireInteraction: true,
-        });
-      }
+      showNativeNotification({
+        chatId: id,
+        title,
+        body: `"${params.toolName}" needs your approval.`,
+        tag: `${params.tagPrefix}-${id || params.toolName}`,
+        requireInteraction: true,
+      });
     },
-    [queryClient, showNativeNotification],
+    [queryClient, requestNotificationPermission, showNativeNotification],
   );
 
   //  Chat Completion Listener
@@ -180,16 +189,16 @@ function NotificationHandler() {
     ) => {
       const { chatId, title: summary } = event.detail;
       const isDifferentChat = selectedChatIdRef.current !== chatId;
+      const shouldNotify = !document.hasFocus() || isDifferentChat;
 
-      if (
-        notificationsEnabled &&
-        Notification.permission === "granted" &&
-        (!document.hasFocus() || isDifferentChat)
-      ) {
-        const [appName, chatTitle] = await Promise.all([
-          resolveAppNameForChat(chatId, queryClient),
-          resolveChatTitle(chatId, queryClient),
-        ]);
+      if (!notificationsEnabled || !shouldNotify) return;
+
+      if (Notification.permission === "granted") {
+        const chatSummary = await resolveChatSummary(chatId, queryClient);
+        const appName = chatSummary?.appId
+          ? await resolveAppNameForAppId(chatSummary.appId, queryClient)
+          : "Dyad";
+        const chatTitle = chatSummary?.title ?? null;
 
         const bodyContext = summary || chatTitle || "Chat response completed";
         const trimmed = truncate(bodyContext, 60);
@@ -201,6 +210,37 @@ function NotificationHandler() {
           tag: `dyad-chat-complete-${chatId}`,
           autoClose: true,
         });
+        return;
+      }
+
+      if (!completionPermissionPromptedRef.current) {
+        completionPermissionPromptedRef.current = true;
+        showWarning(
+          "Allow OS notifications to receive chat completion alerts.",
+        );
+
+        if (Notification.permission === "default") {
+          const permission = await requestNotificationPermission();
+          if (permission === "granted") {
+            const chatSummary = await resolveChatSummary(chatId, queryClient);
+            const appName = chatSummary?.appId
+              ? await resolveAppNameForAppId(chatSummary.appId, queryClient)
+              : "Dyad";
+            const chatTitle = chatSummary?.title ?? null;
+
+            const bodyContext =
+              summary || chatTitle || "Chat response completed";
+            const trimmed = truncate(bodyContext, 60);
+
+            showNativeNotification({
+              chatId,
+              title: appName,
+              body: trimmed,
+              tag: `dyad-chat-complete-${chatId}`,
+              autoClose: true,
+            });
+          }
+        }
       }
     };
 
@@ -210,7 +250,13 @@ function NotificationHandler() {
         "dyad-stream-completion" as any,
         handleCompletion,
       );
-  }, [queryClient, notificationsEnabled, truncate, showNativeNotification]);
+  }, [
+    queryClient,
+    notificationsEnabled,
+    truncate,
+    showNativeNotification,
+    requestNotificationPermission,
+  ]);
 
   // 2. Agent Tool Consent Listener (IPC)
   useEffect(() => {
