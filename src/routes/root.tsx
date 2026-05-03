@@ -39,13 +39,22 @@ function NotificationHandler() {
   const selectChatRef = useRef(selectChat);
   const selectedChatIdRef = useRef(selectedChatId);
   const notificationsEnabled = settings?.enableChatEventNotifications === true;
+  const notificationsEnabledRef = useRef(notificationsEnabled);
   const completionPermissionPromptedRef = useRef(false);
+
+  // Update notificationsEnabled when setting changes
+  useEffect(() => {
+    notificationsEnabledRef.current = notificationsEnabled;
+  }, [notificationsEnabled]);
 
   const truncate = useCallback((text: string, limit: number) => {
     if (text.length <= limit) return text;
     const spaceIdx = text.lastIndexOf(" ", limit);
     return text.slice(0, spaceIdx > 0 ? spaceIdx : limit) + "...";
   }, []);
+
+  // Auto-close timer for completion notifications (10 seconds)
+  const AUTO_CLOSE_MS = 10_000;
 
   // Track notifications and timers for deduplication/auto-close
   const autoCloseTimersRef = useRef(
@@ -93,6 +102,10 @@ function NotificationHandler() {
       notificationsRef.current.set(tag, notification);
 
       const cleanup = () => {
+        // Only clear state if this is the same notification instance currently tracked
+        if (notificationsRef.current.get(tag) !== notification) return;
+        const timer = autoCloseTimersRef.current.get(tag);
+        if (timer) clearTimeout(timer);
         notificationsRef.current.delete(tag);
         autoCloseTimersRef.current.delete(tag);
       };
@@ -101,14 +114,14 @@ function NotificationHandler() {
         const timer = setTimeout(() => {
           notification.close();
           cleanup();
-        }, 10000);
+        }, AUTO_CLOSE_MS);
         autoCloseTimersRef.current.set(tag, timer);
       }
 
       notification.onclose = cleanup;
 
       notification.onclick = async () => {
-        systemClient.focusWindow();
+        systemClient.focusWindow().catch(console.error);
 
         // Treat 0 as a sentinel for "no chat context" (e.g. global MCP)
         if (chatId > 0) {
@@ -133,12 +146,15 @@ function NotificationHandler() {
     async (params: {
       chatId?: number;
       toolName: string;
-      sourceLabel?: string; // e.g. Server Name or "Agent"
+      sourceLabel?: string; // Server Name or "Agent"
       tagPrefix: string;
     }) => {
       const id = params.chatId ?? 0;
-      // Global tools (id=0) trigger OS alerts based on focus, not chat-id mismatch.
-      const isDifferentChat = id > 0 && selectedChatIdRef.current !== id;
+      // Global tools MCP (id=0) trigger OS alerts based on focus, not chat-id mismatch like Agent/MCP in a chat .
+      const isDifferentChat =
+        id > 0 &&
+        selectedChatIdRef.current !== null &&
+        selectedChatIdRef.current !== id;
       const shouldNotify = !document.hasFocus() || isDifferentChat;
 
       if (!shouldNotify) return;
@@ -188,12 +204,20 @@ function NotificationHandler() {
       event: CustomEvent<{ chatId: number; title?: string }>,
     ) => {
       const { chatId, title: summary } = event.detail;
-      const isDifferentChat = selectedChatIdRef.current !== chatId;
-      const shouldNotify = !document.hasFocus() || isDifferentChat;
+      const isDifferentChat =
+        selectedChatIdRef.current !== null &&
+        selectedChatIdRef.current !== chatId;
+      const shouldNotify =
+        !document.hasFocus() ||
+        isDifferentChat ||
+        document.visibilityState === "hidden";
 
-      if (!notificationsEnabled || !shouldNotify) return;
+      if (!notificationsEnabledRef.current || !shouldNotify) return;
 
-      if (Notification.permission === "granted") {
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
         const chatSummary = await resolveChatSummary(chatId, queryClient);
         const appName = chatSummary?.appId
           ? await resolveAppNameForAppId(chatSummary.appId, queryClient)
@@ -216,10 +240,13 @@ function NotificationHandler() {
       if (!completionPermissionPromptedRef.current) {
         completionPermissionPromptedRef.current = true;
         showWarning(
-          "Allow OS notifications to receive chat completion alerts.",
+          "Enable OS notifications in System Settings to receive chat completion alerts.",
         );
 
-        if (Notification.permission === "default") {
+        if (
+          typeof Notification !== "undefined" &&
+          Notification.permission === "default"
+        ) {
           const permission = await requestNotificationPermission();
           if (permission === "granted") {
             const chatSummary = await resolveChatSummary(chatId, queryClient);
@@ -252,20 +279,19 @@ function NotificationHandler() {
       );
   }, [
     queryClient,
-    notificationsEnabled,
     truncate,
     showNativeNotification,
     requestNotificationPermission,
   ]);
 
-  // 2. Agent Tool Consent Listener (IPC)
+  //  Agent Tool Consent Listener (IPC)
   useEffect(() => {
     const unsubscribe = ipc.events.agent.onConsentRequest(async (payload) => {
       handleConsentRequest({
         chatId: payload.chatId,
         toolName: payload.toolName,
         tagPrefix: "dyad-agent-consent",
-      });
+      }).catch(console.error);
     });
     return () => unsubscribe();
   }, [handleConsentRequest]);
@@ -276,9 +302,9 @@ function NotificationHandler() {
       handleConsentRequest({
         chatId: payload.chatId,
         toolName: payload.toolName,
-        sourceLabel: payload.serverName || payload.serverId.toString(),
+        sourceLabel: payload.serverName || "an MCP server",
         tagPrefix: "dyad-mcp-consent",
-      });
+      }).catch(console.error);
     });
     return () => unsubscribe();
   }, [handleConsentRequest]);
