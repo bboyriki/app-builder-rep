@@ -129,6 +129,7 @@ export const systemContracts = {
     output: z.void(),
   }),
 
+  // restore focus to main window
   focusWindow: defineContract({
     channel: "window:focus",
     input: z.void(),

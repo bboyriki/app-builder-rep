@@ -29,19 +29,17 @@ export async function resolveChatSummary(
   if (options.cacheOnly) return null;
 
   try {
-    const chat = await ipc.chat.getChat(chatId);
-    return chat
-      ? {
-          id: chat.id,
-          appId: chat.appId,
-          title: chat.title,
-          createdAt: new Date(),
-          chatMode: chat.chatMode,
-        }
-      : null;
+    const chat = await ipc.chat.getChatMetadata(chatId);
+    return {
+      id: chat.id,
+      appId: chat.appId,
+      title: chat.title,
+      createdAt: chat.createdAt,
+      chatMode: chat.chatMode,
+    };
   } catch (error) {
     console.warn(
-      `[CHAT_UTILS] Failed to fetch chat summary for ${chatId}:`,
+      `[CHAT_UTILS] Failed to fetch chat metadata for ${chatId}:`,
       error,
     );
     return null;
