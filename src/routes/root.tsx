@@ -85,18 +85,23 @@ function NotificationHandler() {
       });
       notificationsRef.current.set(tag, notification);
 
+      const cleanup = () => {
+        notificationsRef.current.delete(tag);
+        autoCloseTimersRef.current.delete(tag);
+      };
+
       if (autoClose) {
         const timer = setTimeout(() => {
           notification.close();
-          autoCloseTimersRef.current.delete(tag);
-          notificationsRef.current.delete(tag);
+          cleanup();
         }, 10000);
         autoCloseTimersRef.current.set(tag, timer);
       }
 
+      notification.onclose = cleanup;
+
       notification.onclick = async () => {
         systemClient.focusWindow();
-        window.focus();
 
         // Treat 0 as a sentinel for "no chat context" (e.g. global MCP)
         if (chatId > 0) {
@@ -124,16 +129,14 @@ function NotificationHandler() {
       sourceLabel?: string; // e.g. Server Name or "Agent"
       tagPrefix: string;
     }) => {
-      let currentPermission =
+      const currentPermission =
         typeof Notification !== "undefined"
           ? Notification.permission
           : "denied";
-      if (currentPermission === "default") {
-        currentPermission = await Notification.requestPermission();
-      }
 
       const id = params.chatId ?? 0;
-      const isDifferentChat = selectedChatIdRef.current !== id;
+      // Global tools (id=0) trigger OS alerts based on focus, not chat-id mismatch.
+      const isDifferentChat = id > 0 && selectedChatIdRef.current !== id;
 
       // Fallback Warning (Urgent)
       if (
@@ -161,13 +164,13 @@ function NotificationHandler() {
         showNativeNotification({
           chatId: id,
           title,
-          body: `Tool Approval Required: "${params.toolName}" needs your attention.`,
+          body: `"${params.toolName}" needs your approval.`,
           tag: `${params.tagPrefix}-${id || params.toolName}`,
           requireInteraction: true,
         });
       }
     },
-    [queryClient, showNativeNotification, truncate],
+    [queryClient, showNativeNotification],
   );
 
   //  Chat Completion Listener
@@ -183,8 +186,10 @@ function NotificationHandler() {
         Notification.permission === "granted" &&
         (!document.hasFocus() || isDifferentChat)
       ) {
-        const appName = await resolveAppNameForChat(chatId, queryClient);
-        const chatTitle = await resolveChatTitle(chatId, queryClient);
+        const [appName, chatTitle] = await Promise.all([
+          resolveAppNameForChat(chatId, queryClient),
+          resolveChatTitle(chatId, queryClient),
+        ]);
 
         const bodyContext = summary || chatTitle || "Chat response completed";
         const trimmed = truncate(bodyContext, 60);
@@ -205,7 +210,7 @@ function NotificationHandler() {
         "dyad-stream-completion" as any,
         handleCompletion,
       );
-  }, [queryClient, notificationsEnabled]);
+  }, [queryClient, notificationsEnabled, truncate, showNativeNotification]);
 
   // 2. Agent Tool Consent Listener (IPC)
   useEffect(() => {
